@@ -59,7 +59,7 @@
       "st": "urn:schemas-upnp-org:service:RenderingControl:1"
     }
   ],
-  "version": "5.1.0",
+  "version": "5.1.1",
   "zeroconf": [
     {
       "properties": {
