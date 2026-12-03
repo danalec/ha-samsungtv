@@ -36,6 +36,7 @@ The two floors are enforced differently, and it matters when you change one:
 - `helpers.py` — shared helpers
 - `diagnostics.py` — download diagnostics
 - `strings.json` — source of truth for config/exceptions/services/trigger strings
+- `services.yaml` — schema for the entity service registered in `media_player.py`; hassfest requires the file as soon as `async_register_entity_service` appears in the source
 - `quality_scale.yaml` — honest rule-by-rule status; see Testing for why it is silver
 - `docs/` — `App_ids.md`, `Key_chaining.md`, `Key_codes.md`
 
