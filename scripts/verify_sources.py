@@ -208,6 +208,8 @@ SOURCES = {"TV": "KEY_TV", "HDMI": "KEY_HDMI"}
 # to a module-level helper, so it has to be extracted alongside it or the call
 # resolves to nothing.
 covers_static_source = load_function(MEDIA_TREE, MEDIA_PLAYER, "_covers_static_source")
+resolve_source_name = load_function(MEDIA_TREE, MEDIA_PLAYER, "_resolve_source_name")
+parse_app_launch = load_function(BRIDGE_TREE, BRIDGE, "parse_app_launch")
 
 update_sources = load_function(
     MEDIA_TREE,
@@ -333,6 +335,7 @@ select_source = load_function(
         "HomeAssistantError": HomeAssistantError,
         "DOMAIN": "samsungtv_custom",
         "override": lambda func: func,
+        "_resolve_source_name": resolve_source_name,
     },
 )
 
@@ -357,6 +360,7 @@ class FakeSelectEntity:
         self.launched: list[str] = []
         self.keys: list[str] = []
         self.entity_id = "media_player.samsung_tv"
+        self._attr_source_list = [*SOURCES, *(sources or {}), *(apps or {})]
         self.select_source = types.MethodType(select_source, self)
 
     async def _async_launch_app(self, app_id: str) -> None:
@@ -406,6 +410,66 @@ entity, error = select_for("TV", {"TV Plus": "tvplus:0,0"}, None)
 check("prefix-only report -> static TV still selectable", entity.keys, ["KEY_TV"])
 check("prefix-only report -> no switch by id", entity._bridge.selected, [])
 check("prefix-only report -> no error", error, None)
+
+# A name that differs only in case or in padding still resolves, so an
+# automation does not have to match the TV's exact label.
+entity, error = select_for("hdmi 2", {"HDMI 1": "hdmi:1,0", "HDMI 2": "hdmi:2,0"}, None)
+check("case-insensitive name -> exact switch by id", entity._bridge.selected, ["hdmi:2,0"])
+check("case-insensitive name -> no error", error, None)
+
+entity, error = select_for("  HDMI 1  ", {"HDMI 1": "hdmi:1,0"}, None)
+check("padded name -> exact switch by id", entity._bridge.selected, ["hdmi:1,0"])
+
+entity, error = select_for("tv", None, None)
+check("case-insensitive static name -> key fallback", entity.keys, ["KEY_TV"])
+
+entity, error = select_for("netflix", None, {"Netflix": "11101200001"})
+check("case-insensitive app name -> app launch", entity.launched, ["11101200001"])
+
+# The error now says what the entity does accept.
+unknown = FakeSelectEntity({"HDMI 1": "hdmi:1,0"}, {"Netflix": "11101200001"})
+try:
+    asyncio.run(unknown.select_source("Nope"))
+except HomeAssistantError as err:
+    placeholders = err.kwargs.get("translation_placeholders", {})
+    check(
+        "unknown source -> the error lists the available sources",
+        placeholders.get("available"),
+        "TV, HDMI, HDMI 1, Netflix",
+    )
+
+# --------------------------------------------------------------------------
+# 5. The resolver itself
+# --------------------------------------------------------------------------
+print()
+print("source name resolution")
+print()
+
+check("exact name resolves to itself", resolve_source_name("HDMI 1", ["HDMI 1", "TV"]), "HDMI 1")
+check("case-insensitive resolves", resolve_source_name("hdmi 1", ["HDMI 1", "TV"]), "HDMI 1")
+check("padding is ignored", resolve_source_name("  TV  ", ["HDMI 1", "TV"]), "TV")
+check("exact name wins over a looser match", resolve_source_name("TV", ["tv", "TV"]), "TV")
+check("unknown name resolves to None", resolve_source_name("Nope", ["TV"]), None)
+check("blank name resolves to None", resolve_source_name("   ", ["TV"]), None)
+check("non-string resolves to None", resolve_source_name(None, ["TV"]), None)
+
+# --------------------------------------------------------------------------
+# 6. The ed.apps.launch payload
+# --------------------------------------------------------------------------
+print()
+print("parse_app_launch")
+print()
+
+check(
+    "appId is returned",
+    parse_app_launch({"event": "ed.apps.launch", "data": {"appId": "11101200001"}}),
+    "11101200001",
+)
+check("missing data", parse_app_launch({"event": "ed.apps.launch"}), None)
+check("data is not a dict", parse_app_launch({"event": "ed.apps.launch", "data": "nope"}), None)
+check("appId is not a string", parse_app_launch({"data": {"appId": 7}}), None)
+check("appId is empty", parse_app_launch({"data": {"appId": ""}}), None)
+check("response is not a dict", parse_app_launch(["nope"]), None)
 
 print()
 if failures:
