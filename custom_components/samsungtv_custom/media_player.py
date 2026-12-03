@@ -104,6 +104,26 @@ def keychain_delay(magnitude: str) -> float:
     return min(max(value / 1000, KEYPRESS_MIN_DELAY), KEYPRESS_MAX_DELAY)
 
 
+def _covers_static_source(static: str, reported: str) -> bool:
+    """Return True when a reported input name replaces a static source entry.
+
+    This function is not upstream: see AGENTS.md.
+
+    A generic entry such as "HDMI" is dropped once the TV reports its real
+    inputs, so "HDMI 1" and "HDMI 2" do not sit next to a leftover "HDMI". The
+    match is deliberately narrow: the reported name has to be the static name
+    itself, or a numbered variant of it ("HDMI 1", "HDMI1"). A name that only
+    shares the prefix - "TV Plus" against "TV" - is a different input, and
+    dropping the static entry would leave select_source with no key fallback
+    for the input that entry still switches to.
+    """
+    if reported == static:
+        return True
+    if not reported.startswith(static):
+        return False
+    return any(char.isdigit() for char in reported[len(static):])
+
+
 async def async_setup_entry(
     hass: HomeAssistant,
     entry: SamsungTVConfigEntry,
@@ -163,11 +183,15 @@ class SamsungTVDevice(SamsungTVEntity, MediaPlayerEntity):
         self._attr_source_list = list(SOURCES)
         if self._sources:
             # Drop the generic entries the TV's own list already covers, so
-            # "HDMI 1" and "HDMI 2" do not sit next to a leftover "HDMI".
+            # "HDMI 1" and "HDMI 2" do not sit next to a leftover "HDMI". Only
+            # an exact name or a numbered variant counts as covered; see
+            # _covers_static_source.
             self._attr_source_list = [
                 source
                 for source in self._attr_source_list
-                if not any(name.startswith(source) for name in self._sources)
+                if not any(
+                    _covers_static_source(source, name) for name in self._sources
+                )
             ]
             self._attr_source_list.extend(self._sources)
         if app_list := self._app_list:
