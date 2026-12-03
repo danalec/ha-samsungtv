@@ -16,7 +16,11 @@ defensively; a reply that cannot be read degrades to an empty list instead of ki
 **Two entities per TV:** a `media_player` (power, volume, mute, transport, sources) and a `remote` (raw key commands with
 repeat). Setup happens entirely in the UI, over DHCP, SSDP or zeroconf discovery.
 
-**Requires Home Assistant 2026.10.0+ and Python 3.14.2+.** TV models from 2016 onwards.
+**Lists that refresh themselves.** The app and input lists are re-read when the TV comes back on, and
+`media_player.refresh_lists` asks again on demand. The entity publishes the TV's own identifiers as `input_ids` and
+`app_ids`, plus `last_source` and `last_app` for what Home Assistant last asked for.
+
+**Requires Home Assistant 2026.11.0+ and Python 3.14.2+.** TV models from 2016 onwards.
 
 Turning the TV on sends a **wake-on-LAN** packet when a usable MAC is known — Neo QLEDs wake from deep standby, despite
 being commonly documented as ignoring those. If you attach a **turn on automation** to the TV as a device trigger, that

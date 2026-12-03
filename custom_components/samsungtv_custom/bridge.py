@@ -125,6 +125,11 @@ METHOD_IN_ERROR_MESSAGE = "ms.remote.control"
 ED_SOURCES_EVENT = "ed.sourcesChanged"
 ED_SET_SOURCE_EVENT = "ed.setSource"
 
+# samsungtvws exports the same name, but the manifest only requires
+# `samsungtvws>=3.0.6`: importing a constant a pinned release does not export
+# would break the whole integration at load time, and defining it here cannot.
+ED_APPS_LAUNCH_EVENT = "ed.apps.launch"
+
 
 def is_auth_error_message(message: object) -> bool:
     """Return True when an ms.error message means the token was refused."""
@@ -226,6 +231,27 @@ def parse_installed_apps(response: Any) -> dict[str, str]:
     return dict(sorted(parsed.items()))
 
 
+def parse_app_launch(response: Any) -> str | None:
+    """Return the app id from an ed.apps.launch event, or None.
+
+    This branch is not upstream: see AGENTS.md.
+
+    samsungtvws knows the event name and nothing about its payload, and no
+    hardware has confirmed the shape yet. Only a dict carrying a non-empty
+    string under "appId" is accepted; anything else yields None, the same rule
+    parse_sources follows - a wrong guess would be worse than no signal at all.
+    The entity logs the raw payload, so a live TV can show what the event
+    really carries.
+    """
+    if not isinstance(response, dict):
+        return None
+    data = response.get("data")
+    if not isinstance(data, dict):
+        return None
+    app_id = data.get("appId")
+    return app_id if isinstance(app_id, str) and app_id else None
+
+
 async def async_get_device_info(
     hass: HomeAssistant,
     host: str,
@@ -298,6 +324,7 @@ class SamsungTVBridge(ABC):
         self._update_config_entry: Callable[[Mapping[str, Any]], None] | None = None
         self._app_list_callback: Callable[[dict[str, str]], None] | None = None
         self._sources_callback: Callable[[dict[str, str]], None] | None = None
+        self._event_callback: Callable[[str, Any], None] | None = None
 
         # Mark the end of a shutdown command (need to wait 15 seconds before
         # sending the next command to avoid turning the TV back ON).
@@ -322,6 +349,10 @@ class SamsungTVBridge(ABC):
     def register_sources_callback(self, func: Callable[[dict[str, str]], None]) -> None:
         """Register a callback for the TV's input source list."""
         self._sources_callback = func
+
+    def register_event_callback(self, func: Callable[[str, Any], None]) -> None:
+        """Register a callback for events the bridge does not handle itself."""
+        self._event_callback = func
 
     @abstractmethod
     async def async_try_connect(self) -> str:
@@ -411,6 +442,11 @@ class SamsungTVBridge(ABC):
         """Notify the listener that the TV reported its inputs."""
         if self._sources_callback is not None:
             self._sources_callback(sources)
+
+    def _notify_event_callback(self, event: str, response: Any) -> None:
+        """Notify the listener of an event the bridge does not handle."""
+        if self._event_callback is not None:
+            self._event_callback(event, response)
 
 
 class SamsungTVLegacyBridge(SamsungTVBridge):
@@ -932,6 +968,18 @@ class SamsungTVWSBridge(
                 )
                 self.auth_failed = True
                 self._notify_reauth_callback()
+
+        # This branch is not upstream: see AGENTS.md. Whatever the bridge does
+        # not recognise is forwarded to the entity, so an event nobody here
+        # knows about can be discovered on real hardware instead of guessed at.
+        # The callback runs inside the websocket receive loop, where an
+        # exception ends the loop permanently while is_alive() keeps answering
+        # True, so it is contained here.
+        if event != MS_ERROR_EVENT:
+            try:
+                self._notify_event_callback(event, response)
+            except Exception:
+                LOGGER.debug("Event callback failed for %s", event, exc_info=True)
 
     @override
     async def _async_send_power_off(self) -> None:

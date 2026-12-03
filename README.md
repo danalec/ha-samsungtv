@@ -43,9 +43,10 @@ transports:
 So the H and J series, a large slice of the 2021-onward range, went from uncontrollable to working.
 
 **What still tracks upstream, and what does not.** Ten of the modules are byte-for-byte identical to the official
-integration — `__init__.py`, `config_flow.py`, `coordinator.py`, `device_trigger.py`, `diagnostics.py`, `helpers.py`,
-`remote.py`, `trigger.py` and both files under `triggers/`. That matters day to day: a protocol fix merged upstream
-arrives here without a rewrite.
+integration **at tag `2026.11.0`** — `__init__.py`, `config_flow.py`, `coordinator.py`, `device_trigger.py`,
+`diagnostics.py`, `helpers.py`, `remote.py`, `trigger.py` and both files under `triggers/`. That matters day to day: a
+protocol fix merged upstream arrives here without a rewrite. The pin is a gate, not a claim —
+[scripts/verify_upstream.py](scripts/verify_upstream.py) downloads that tag and fails on any difference.
 
 Four modules diverge, and each divergence is pinned by a check:
 
@@ -54,15 +55,20 @@ Four modules diverge, and each divergence is pinned by a check:
   operation the rejection is dropped and the entry looks healthy while dropping every key. This fork notices and starts
   re-authentication. It also adds direct input switching, and it stops trusting the TV's payloads: the installed-app list
   and the power state are read through type-checked parsers, because upstream indexes them blindly, and an exception
-  inside the receive loop kills the connection for good while the bridge keeps reporting it as alive.
+  inside the receive loop kills the connection for good while the bridge keeps reporting it as alive. Anything it does
+  not recognise is forwarded to the entity — contained, so a failing callback cannot end the receive loop — and logged,
+  which is how the event for the active source or the running app can be identified on a live TV.
 - **`entity.py`** — `turn_on` sends a wake-on-LAN packet before running the turn-on automation, because the common
-  claim that Samsung TVs ignore wake-on-LAN does not hold for the Neo QLED family.
-- **`media_player.py`** — key chaining, the `send_key` media type, the source list, and the clamp that keeps a
-  malformed delay from aborting the rest of the chain.
+  claim that Samsung TVs ignore wake-on-LAN does not hold for the Neo QLED family. `available` agrees with
+  `supported_features` about a MAC that cannot build a magic packet.
+- **`media_player.py`** — key chaining, the `send_key` media type, the source list, the clamp that keeps a malformed
+  delay from aborting the rest of the chain, the `media_player.refresh_lists` service, the `input_ids` / `app_ids` /
+  `last_source` / `last_app` attributes, and the tolerant `select_source`.
 - **`const.py`** — the domain name.
 
-Three of the four carry a marker in the source saying which lines are local. `media_player.py` does not: its local
-blocks have to be found by diffing against upstream, which is exactly the kind of thing that rots.
+Three of the four mark their local blocks in the source — `bridge.py`, `entity.py` and `media_player.py` — so a
+divergence is visible where it lives instead of only in a diff. `const.py` does not: its only divergence is the domain
+name, which the diff shows on its own.
 
 All four are upstreamable. If any of them is accepted into `home-assistant/core`, the local block goes away and the
 check that pins it stays.
@@ -77,6 +83,10 @@ The official integration ships with Home Assistant. This fork exists for the fea
   a custom service to register.
 - **Wake-on-LAN on `turn_on`**, which upstream does not attempt.
 - **Direct input switching**, when the TV reports its own inputs.
+- **Lists that refresh themselves** — the app and input lists are re-read when the TV comes back on, and
+  `media_player.refresh_lists` asks again on demand.
+- **The TV's own ids as attributes** — `input_ids` and `app_ids` map each label to the identifier the TV reported, so an
+  automation can switch by id.
 
 ## What you get
 
@@ -95,7 +105,10 @@ Plus:
 - **Discovery** over DHCP, SSDP and zeroconf (AirPlay), so the TV shows up in the UI without typing an IP address.
 - **Volume and mute over UPnP** (`RenderingControl`), which needs discovery — without it, those two features degrade.
 - **Device triggers** for turn on and turn off, so automations can act on TV state.
-- **App list** read from the TV, merged into the `media_player` source list — see [apps and app IDs](docs/App_ids.md).
+- **App list** read from the TV, merged into the `media_player` source list, and re-read when the TV comes back on or when
+  `media_player.refresh_lists` is called — see [apps and app IDs](docs/App_ids.md).
+- **Entity attributes** `input_ids`, `app_ids`, `last_source` and `last_app`, so an automation can act on the TV's own
+  identifiers instead of guessing labels.
 - **Defensive parsing of everything the TV sends.** A TV is free to answer with a null, a string where a list belongs, or
   a frame truncated mid-way. None of those can take the connection down: the app list, the power state and the input list
   are parsed defensively, and an unreadable reply degrades to "no apps" or "no sources" rather than to a dead socket.
@@ -104,7 +117,7 @@ Plus:
 
 | | |
 | --- | --- |
-| Home Assistant | **2026.10.0** or newer |
+| Home Assistant | **2026.11.0** or newer |
 | Python | **3.14.2** or newer |
 | TV | 2016 or newer (Tizen family) |
 
@@ -160,12 +173,15 @@ Volume and mute are **not** polled. They arrive as UPnP `RenderingControl` event
 `iot_class: local_push` refers to. Without discovery there is no UPnP device, those two attributes stop updating, and
 the volume slider stops working while volume up/down and mute still do — those send key codes.
 
-Two behaviours worth knowing:
+Three behaviours worth knowing:
 
 - After a power-off key is sent, the bridge refuses further commands until the TV has settled, so a stray key cannot turn
   it straight back on.
 - If the TV revokes authorization, polling stops and Home Assistant starts the **re-authentication** flow. The entities
   go unavailable until you accept the prompt on the TV or enter the PIN.
+- Any event the bridge does not recognise is forwarded to the entity and logged at debug level as `unhandled event`.
+  That is deliberate: the library exposes no event for the active source or the running app, and a live TV is the only
+  place to learn which one exists.
 
 ## Protocols
 
@@ -302,8 +318,14 @@ Selecting `HDMI 2` switches to it exactly, using the identifier the TV reported.
 firmware ignores the request — and when the TV does not answer, the list keeps the generic `TV` and `HDMI` entries, which
 switch by key code as they always did.
 
-The list is fetched once, when the TV is on at startup, so an input plugged in later appears after Home Assistant
-reloads the integration.
+The list is fetched when the TV is on at startup, again whenever the TV comes back on, and on demand through the
+`media_player.refresh_lists` service, so an input plugged in later no longer needs a reload.
+
+A name is matched exactly first, then trimmed and case-insensitively, and an unknown name is rejected with the list
+the entity does accept. The entity also publishes what the TV reported, so an automation can switch by id instead of
+by label: `input_ids` and `app_ids` hold the TV's own mappings, and `last_source` / `last_app` record what Home
+Assistant last asked for. The TV never reports which source is active, so those two are a record of our own commands,
+not a read of its state.
 
 ## Not included
 
@@ -314,16 +336,19 @@ goes looking for them:
   your network.
 - **Channel and app logos**, `entity_picture`.
 - **Picture mode, sound mode and art mode** services.
-- **Custom services.** The integration registers none; it uses the standard `media_player` and `remote` services.
+- **Custom services, other than one.** The integration adds `media_player.refresh_lists`; everything else is a standard
+  `media_player` or `remote` service.
 - **YAML configuration and options** — the source list is built from the TV (`TV`, `HDMI`, plus the apps the TV reports),
   not configured by hand.
 - **Hold keys** (`KEY_CODE, <hold_time>`). Use `num_repeats` on `remote.send_command` instead.
 
 Inherited from upstream, and worth knowing before you build on top of it:
 
-- **The active source is never reported.** `media_player.select_source` works, and the source list is correct, but the
-  entity does not expose which source the TV is on. The same applies to the running app.
-- **The app list is fetched once at startup**, and never on the `legacy` protocol. See [apps and app IDs](docs/App_ids.md).
+- **The TV never reports its active source or its running app.** `media_player.select_source` works and the source list
+  is correct, but nothing in the protocol says what the TV is currently showing. `last_source` and `last_app` record
+  what Home Assistant itself asked for. Every event the bridge does not recognise is logged at debug level, which is
+  how the real event can be identified on a live TV.
+- **The app list is never returned on the `legacy` protocol.** See [apps and app IDs](docs/App_ids.md).
 
 ## Development
 
@@ -332,7 +357,7 @@ installed by Home Assistant.
 
 ```bash
 python -m compileall -q custom_components/samsungtv_custom   # byte-compile
-ruff check custom_components/samsungtv_custom               # lint (ruff.toml)
+ruff check custom_components/samsungtv_custom scripts        # lint (ruff.toml)
 python scripts/verify_apps.py                              # app list parsing and the shapes that used to raise
 python scripts/verify_keychain.py                           # key chain parsing, delay clamping
 python scripts/verify_imports.py                            # no orphaned or broken relative imports
@@ -341,20 +366,24 @@ python scripts/verify_repo.py                               # no .pyc tracked, e
 python scripts/verify_protocol.py                           # model -> protocol routing and token-rejection handling
 python scripts/verify_power.py                              # wake-on-lan, MAC validation and the turn_on decision
 python scripts/verify_sources.py                            # direct source switching, both reply shapes and the fallback
+python scripts/verify_upstream.py                           # the ten identical modules still match core at the pinned tag
+python scripts/verify_all.py                                # the whole gate above, one line per step
 ```
 
 `ruff.toml` requires ruff **0.16.10** or newer, the same floor as upstream. To run it without installing anything:
 
 ```bash
-uvx ruff@0.16.10 check custom_components/samsungtv_custom
+uvx ruff@0.16.10 check custom_components/samsungtv_custom scripts
 ```
 
 Home Assistant is not a dev dependency, so the verification scripts read the real shipped files rather than a copy: the
-app-list, key-chain and import checks extract the functions they exercise with `ast`, and the strings check compares
-`strings.json` against every file in `translations/` leaf for leaf.
+app-list, key-chain, source and import checks extract the functions they exercise with `ast`, and the strings check
+compares `strings.json` against every file in `translations/` leaf for leaf. `verify_upstream.py` is the one that needs
+network access, and it fails rather than skipping; `verify_all.py` runs the whole gate in one command.
 
-Both commands run in CI on every push and pull request (`.github/workflows/verify.yaml`), alongside
-`home-assistant/actions/hassfest` for manifest and `strings.json` validation (`.github/workflows/hassfest.yaml`).
+The byte-compile, the lint and all nine verification scripts run in CI on every push and pull request
+(`.github/workflows/verify.yaml`), alongside `home-assistant/actions/hassfest` for manifest and `strings.json`
+validation (`.github/workflows/hassfest.yaml`).
 
 Protocol fixes belong upstream in `home-assistant/core`. See [AGENTS.md](AGENTS.md) for the full contributor guide.
 
@@ -378,7 +407,7 @@ is on and not in a menu.
 | Log shows 8001 failing on a Neo QLED | That firmware refuses plain `ws://`. The integration retries on 8002 automatically |
 | TV shows `on` while the screen is black | **Instant On** is enabled, keeping the network alive in standby. Turn it off |
 | Volume slider does nothing | Volume level needs UPnP, which needs discovery. Check the log for `ssdp_rendering_control_location` |
-| App list is empty | The list is fetched once at startup, and the `legacy` protocol never returns one. A reply the integration cannot parse counts as an empty list rather than an error. See [apps and app IDs](docs/App_ids.md) |
+| App list is empty | The list is fetched at startup and when the TV comes back on, and the `legacy` protocol never returns one. Call `media_player.refresh_lists` to ask again. A reply the integration cannot parse counts as an empty list rather than an error. See [apps and app IDs](docs/App_ids.md) |
 | Keys go out but the TV never answers | The inbound half of the connection is dead — volume does not change and no source info arrives, while sending still works. Reload the integration; if it comes back, download diagnostics and open an issue with the log |
 | `turn_on` does nothing | The TV is on Ethernet and the stored MAC is its Wi-Fi address. Samsung uses a different MAC per interface |
 | No `HDMI 1`, `HDMI 2` in the source list | The TV did not answer `ed.sourcesChanged`. The list falls back to `TV`/`HDMI`, which switch by key code |

@@ -151,11 +151,8 @@ print()
 print("Token rejection handling (ms.error branch of _remote_event)")
 print()
 
-remote_event = load_function("_remote_event", class_name="SamsungTVWSBridge")
 namespace: dict[str, object] = {
-    "ED_INSTALLED_APP_EVENT": "ed.installedApp",
     "MS_ERROR_EVENT": "ms.error",
-    "parse_installed_app": lambda response: [],
     "parse_sources": load_function(
         "parse_sources", extra_globals={"ED_SOURCES_EVENT": load_constant("ED_SOURCES_EVENT")}
     ),
@@ -206,9 +203,13 @@ class FakeBridge:
         self.reauth_calls = 0
         self.config_updates: list[dict[str, object]] = []
         self.app_lists: list[object] = []
+        self.events: list[tuple[str, object]] = []
 
     def _notify_app_list_callback(self, app_list: dict[str, str]) -> None:
         self.app_lists.append(app_list)
+
+    def _notify_event_callback(self, event: str, response: object) -> None:
+        self.events.append((event, response))
 
     def _notify_update_config_entry(self, updates: dict[str, object]) -> None:
         self.config_updates.append(updates)
@@ -397,6 +398,51 @@ async def check_power() -> None:
 
 
 asyncio.run(check_power())
+
+# --------------------------------------------------------------------------
+# 4. Events the bridge does not handle
+# --------------------------------------------------------------------------
+print()
+print("Unhandled event forwarding")
+print()
+
+# An event nobody here knows about has to reach the entity, so a live TV can
+# show what it actually sends instead of it being dropped on the floor.
+launch = {"event": "ed.apps.launch", "data": {"appId": "11101200001"}}
+bridge = FakeBridge()
+bridge._remote_event = types.MethodType(remote_event, bridge)
+bridge._remote_event("ed.apps.launch", launch)
+check("unknown event -> forwarded to the entity", bridge.events, [("ed.apps.launch", launch)])
+
+# ms.error is handled here already; forwarding it would make the entity log a
+# second, misleading "unhandled event" line for every protocol error.
+bridge = fire(error("No Authorized"))
+check("ms.error -> not forwarded", bridge.events, [])
+
+# The app-list branch returns before the forward.
+bridge = FakeBridge()
+bridge._remote_event = types.MethodType(remote_event, bridge)
+bridge._remote_event("ed.installedApp.get", {"data": {}})
+check("ed.installedApp.get -> not forwarded", bridge.events, [])
+
+
+class ExplodingBridge(FakeBridge):
+    """A bridge whose event callback raises, as a buggy entity would."""
+
+    def _notify_event_callback(self, event: str, response: object) -> None:
+        raise RuntimeError("boom")
+
+
+# The callback runs inside the websocket receive loop, where an exception ends
+# the loop permanently while is_alive() keeps answering True.
+bridge = ExplodingBridge()
+bridge._remote_event = types.MethodType(remote_event, bridge)
+try:
+    bridge._remote_event("ed.something.new", {"event": "ed.something.new"})
+    contained = True
+except Exception:  # noqa: BLE001 - the point is that none escapes
+    contained = False
+check("a raising callback does not escape", contained, True)
 
 print()
 if failures:

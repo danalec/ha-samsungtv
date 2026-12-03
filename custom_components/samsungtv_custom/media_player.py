@@ -29,11 +29,16 @@ from homeassistant.components.media_player import (
 from homeassistant.core import HomeAssistant, callback
 from homeassistant.exceptions import HomeAssistantError
 from homeassistant.helpers import config_validation as cv
+from homeassistant.helpers import entity_platform
 from homeassistant.helpers.aiohttp_client import async_get_clientsession
 from homeassistant.helpers.entity_platform import AddConfigEntryEntitiesCallback
 from homeassistant.util.async_ import create_eager_task
 
-from .bridge import SamsungTVWSBridge
+from .bridge import (
+    ED_APPS_LAUNCH_EVENT,
+    SamsungTVWSBridge,
+    parse_app_launch,
+)
 from .const import CONF_SSDP_RENDERING_CONTROL_LOCATION, DOMAIN, LOGGER
 from .coordinator import SamsungTVConfigEntry, SamsungTVDataUpdateCoordinator
 from .entity import SamsungTVEntity, is_valid_mac
@@ -104,6 +109,53 @@ def keychain_delay(magnitude: str) -> float:
     return min(max(value / 1000, KEYPRESS_MIN_DELAY), KEYPRESS_MAX_DELAY)
 
 
+def _covers_static_source(static: str, reported: str) -> bool:
+    """Return True when a reported input name replaces a static source entry.
+
+    This function is not upstream: see AGENTS.md.
+
+    A generic entry such as "HDMI" is dropped once the TV reports its real
+    inputs, so "HDMI 1" and "HDMI 2" do not sit next to a leftover "HDMI". The
+    match is deliberately narrow: the reported name has to be the static name
+    itself, or a numbered variant of it ("HDMI 1", "HDMI1"). A name that only
+    shares the prefix - "TV Plus" against "TV" - is a different input, and
+    dropping the static entry would leave select_source with no key fallback
+    for the input that entry still switches to.
+    """
+    if reported == static:
+        return True
+    if not reported.startswith(static):
+        return False
+    return any(char.isdigit() for char in reported[len(static):])
+
+
+def _resolve_source_name(source: object, candidates: Sequence[str]) -> str | None:
+    """Return the candidate that `source` names, or None.
+
+    This function is not upstream: see AGENTS.md.
+
+    The exact name wins. Failing that, a trimmed case-insensitive match is
+    accepted, so an automation that says "hdmi 1" switches to the input the
+    TV reports as "HDMI 1" instead of raising source_unsupported.
+    """
+    if not isinstance(source, str):
+        return None
+    if source in candidates:
+        return source
+    wanted = source.strip().casefold()
+    if not wanted:
+        return None
+    for candidate in candidates:
+        if candidate.strip().casefold() == wanted:
+            return candidate
+    return None
+
+
+# Entity service registered on this platform, so the lists can be refreshed
+# without reloading the config entry.
+SERVICE_REFRESH_LISTS = "refresh_lists"
+
+
 async def async_setup_entry(
     hass: HomeAssistant,
     entry: SamsungTVConfigEntry,
@@ -112,6 +164,15 @@ async def async_setup_entry(
     """Set up the Samsung TV from a config entry."""
     coordinator = entry.runtime_data
     async_add_entities([SamsungTVDevice(coordinator)])
+
+    # This branch is not upstream: see AGENTS.md. The lists were fetched once
+    # at startup and never again, so an input plugged in later, or an app
+    # installed while the TV was on, only appeared after Home Assistant
+    # reloaded the entry.
+    platform = entity_platform.async_get_current_platform()
+    platform.async_register_entity_service(
+        SERVICE_REFRESH_LISTS, {}, "async_refresh_lists"
+    )
 
 
 class SamsungTVDevice(SamsungTVEntity, MediaPlayerEntity):
@@ -138,9 +199,17 @@ class SamsungTVDevice(SamsungTVEntity, MediaPlayerEntity):
         self._sources: dict[str, str] | None = None
         self._sources_event: asyncio.Event = asyncio.Event()
 
+        # This branch is not upstream: see AGENTS.md. The
+        # `if _ssdp_rendering_control_location` that used to OR VOLUME_SET in
+        # here was a no-op: SUPPORT_SAMSUNGTV already contains it.
         self._attr_supported_features = SUPPORT_SAMSUNGTV
-        if self._ssdp_rendering_control_location:
-            self._attr_supported_features |= MediaPlayerEntityFeature.VOLUME_SET
+
+        # What Home Assistant itself last asked the TV to switch to. The TV
+        # never reports its active source, so this records our own commands
+        # rather than reading the TV's state.
+        self._last_source: str | None = None
+        self._last_app: str | None = None
+        self._was_on: bool | None = None
 
         self._dmr_device: DmrDevice | None = None
         self._upnp_server: AiohttpNotifyServer | None = None
@@ -159,15 +228,39 @@ class SamsungTVDevice(SamsungTVEntity, MediaPlayerEntity):
             return self._attr_supported_features | MediaPlayerEntityFeature.TURN_ON
         return self._attr_supported_features
 
+    @property
+    @override
+    def extra_state_attributes(self) -> dict[str, Any]:
+        """Expose what the TV reported, so automations do not have to guess.
+
+        This property is not upstream: see AGENTS.md.
+
+        `input_ids` and `app_ids` are the mappings the TV itself sent, so a
+        script can switch by id. `last_source` and `last_app` record what
+        Home Assistant asked for: the TV never reports which source is
+        active or which app is running, so these are our own commands, not a
+        read of the TV's state.
+        """
+        return {
+            "input_ids": dict(self._sources or {}),
+            "app_ids": dict(self._app_list or {}),
+            "last_source": self._last_source,
+            "last_app": self._last_app,
+        }
+
     def _update_sources(self) -> None:
         self._attr_source_list = list(SOURCES)
         if self._sources:
             # Drop the generic entries the TV's own list already covers, so
-            # "HDMI 1" and "HDMI 2" do not sit next to a leftover "HDMI".
+            # "HDMI 1" and "HDMI 2" do not sit next to a leftover "HDMI". Only
+            # an exact name or a numbered variant counts as covered; see
+            # _covers_static_source.
             self._attr_source_list = [
                 source
                 for source in self._attr_source_list
-                if not any(name.startswith(source) for name in self._sources)
+                if not any(
+                    _covers_static_source(source, name) for name in self._sources
+                )
             ]
             self._attr_source_list.extend(self._sources)
         if app_list := self._app_list:
@@ -182,6 +275,11 @@ class SamsungTVDevice(SamsungTVEntity, MediaPlayerEntity):
         """App list callback."""
         self._app_list = app_list
         self._update_sources()
+        # The app ids are published as an attribute now, so a list arriving
+        # after the entity was added has to be written out. During startup
+        # the entity has no id yet and writing would raise.
+        if self.entity_id:
+            self.async_write_ha_state()
         self._app_list_event.set()
 
     @callback
@@ -195,6 +293,27 @@ class SamsungTVDevice(SamsungTVEntity, MediaPlayerEntity):
         self.async_write_ha_state()
         self._sources_event.set()
 
+    @callback
+    def _event_callback(self, event: str, response: Any) -> None:
+        """Handle an event the bridge does not know about.
+
+        This method is not upstream: see AGENTS.md.
+
+        Nothing here is validated against hardware yet. The point is to log
+        what the TV actually sends, so the real event for the active source
+        or the running app can be identified on a live TV instead of guessed
+        at.
+        """
+        if event == ED_APPS_LAUNCH_EVENT:
+            if app_id := parse_app_launch(response):
+                self._last_app = app_id
+                if self.entity_id:
+                    self.async_write_ha_state()
+            return
+        LOGGER.debug(
+            "TV %s sent an unhandled event %s: %r", self._host, event, response
+        )
+
     @override
     async def async_added_to_hass(self) -> None:
         """Run when entity about to be added to hass."""
@@ -202,6 +321,7 @@ class SamsungTVDevice(SamsungTVEntity, MediaPlayerEntity):
 
         self._bridge.register_app_list_callback(self._app_list_callback)
         self._bridge.register_sources_callback(self._sources_callback)
+        self._bridge.register_event_callback(self._event_callback)
         await self._async_extra_update()
         self.coordinator.async_extra_update = self._async_extra_update
 
@@ -230,10 +350,22 @@ class SamsungTVDevice(SamsungTVEntity, MediaPlayerEntity):
 
     async def _async_extra_update(self) -> None:
         """Update state of device."""
+        was_on = self._was_on
+        self._was_on = self.coordinator.is_on
+
         if not self.coordinator.is_on:
             if self._dmr_device and self._dmr_device.is_subscribed:
                 await self._dmr_device.async_unsubscribe_services()
             return
+
+        if was_on is False:
+            # This branch is not upstream: see AGENTS.md. The TV has just come
+            # back on and both lists may have changed while it was off - an
+            # input plugged in, an app installed. Clearing the events makes
+            # the requests below run once, instead of on every poll.
+            LOGGER.debug("TV %s came back on, refreshing its lists", self._host)
+            self._app_list_event.clear()
+            self._sources_event.clear()
 
         startup_tasks: list[asyncio.Task[Any]] = []
 
@@ -302,6 +434,18 @@ class SamsungTVDevice(SamsungTVEntity, MediaPlayerEntity):
             # key codes, which is what every TV did before this existed.
             self._sources_event.set()
             LOGGER.debug("Failed to load source list from %s: %r", self._host, err)
+
+    async def async_refresh_lists(self) -> None:
+        """Ask the TV for its installed apps and physical inputs again.
+
+        This method is not upstream: see AGENTS.md. It backs the
+        `media_player.refresh_lists` entity service, so a list that changed
+        while the TV was on does not need an integration reload.
+        """
+        LOGGER.debug("Refreshing the app and source lists of %s", self._host)
+        self._app_list_event.clear()
+        self._sources_event.clear()
+        await self._async_extra_update()
 
     async def _async_startup_dmr(self) -> None:
         assert self._ssdp_rendering_control_location is not None
@@ -496,6 +640,7 @@ class SamsungTVDevice(SamsungTVEntity, MediaPlayerEntity):
             return
 
         if media_type == MediaType.APP:
+            self._last_app = media_id
             await self._async_launch_app(media_id)
             return
 
@@ -521,20 +666,32 @@ class SamsungTVDevice(SamsungTVEntity, MediaPlayerEntity):
         """Select input source."""
         # The TV's own list wins: it names the real inputs, and switching by id
         # is exact instead of cycling the next one.
-        if self._sources and source in self._sources:
-            await self._bridge.async_select_source(self._sources[source])
+        name = _resolve_source_name(
+            source,
+            [*(self._sources or {}), *(self._app_list or {}), *SOURCES],
+        )
+
+        if name is not None and self._sources and name in self._sources:
+            self._last_source = name
+            await self._bridge.async_select_source(self._sources[name])
             return
 
-        if self._app_list and source in self._app_list:
-            await self._async_launch_app(self._app_list[source])
+        if name is not None and self._app_list and name in self._app_list:
+            self._last_app = name
+            await self._async_launch_app(self._app_list[name])
             return
 
-        if source in SOURCES:
-            await self._async_send_keys([SOURCES[source]])
+        if name is not None and name in SOURCES:
+            self._last_source = name
+            await self._async_send_keys([SOURCES[name]])
             return
 
         raise HomeAssistantError(
             translation_domain=DOMAIN,
             translation_key="source_unsupported",
-            translation_placeholders={"entity": self.entity_id, "source": source},
+            translation_placeholders={
+                "entity": self.entity_id,
+                "source": source,
+                "available": ", ".join(self._attr_source_list),
+            },
         )

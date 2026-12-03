@@ -14,6 +14,14 @@ with a newline. They are detected by failing to decode as UTF-8.
 
 Only files git already tracks are inspected, so untracked scratch files do
 not fail the run. Run it directly: python scripts/verify_repo.py
+
+The worktree is resolved from this file's own location, never from the
+process working directory. An earlier revision passed no `cwd` to
+`git ls-files`, so running the script from `scripts/` audited that
+subdirectory - 8 tracked files instead of 41 - and still printed
+"all checks passed". Two guards keep that from returning: every git call
+runs with `cwd=ROOT`, and the script refuses to run unless ROOT is the
+worktree top level.
 """
 
 from __future__ import annotations
@@ -22,12 +30,15 @@ import subprocess
 import sys
 from pathlib import Path
 
+ROOT = Path(__file__).resolve().parent.parent
 
-def tracked_files() -> list[str]:
-    """List files git tracks in the current worktree."""
+
+def _git(*args: str) -> str:
+    """Run one git command inside the worktree this script belongs to."""
     try:
-        out = subprocess.run(
-            ["git", "ls-files", "-z"],
+        return subprocess.run(
+            ["git", *args],
+            cwd=ROOT,
             capture_output=True,
             text=True,
             check=True,
@@ -36,9 +47,18 @@ def tracked_files() -> list[str]:
         print("FAIL   git executable not found on PATH")
         raise SystemExit(1) from None
     except subprocess.CalledProcessError as err:
-        print(f"FAIL   `git ls-files` failed: {err.stderr.strip() or err}")
+        print(f"FAIL   `git {' '.join(args)}` failed: {err.stderr.strip() or err}")
         raise SystemExit(1) from None
-    return [name for name in out.split("\0") if name]
+
+
+def worktree_root() -> Path:
+    """Return the worktree top level git reports for ROOT."""
+    return Path(_git("rev-parse", "--show-toplevel").strip()).resolve()
+
+
+def tracked_files() -> list[str]:
+    """List the files git tracks, named relative to the worktree root."""
+    return [name for name in _git("ls-files", "-z").split("\0") if name]
 
 
 def is_text(data: bytes) -> bool:
@@ -51,6 +71,13 @@ def is_text(data: bytes) -> bool:
 
 
 def main() -> int:
+    if (top := worktree_root()) != ROOT:
+        print(
+            f"FAIL   {ROOT} is not the git worktree root ({top});"
+            " this script would audit the wrong tree"
+        )
+        return 1
+
     names = tracked_files()
     if not names:
         print("FAIL   git tracks no files; is this a git repository?")
@@ -64,7 +91,7 @@ def main() -> int:
 
     text_count = 0
     for name in names:
-        path = Path(name)
+        path = ROOT / name
         try:
             data = path.read_bytes()
         except OSError as err:
@@ -78,6 +105,7 @@ def main() -> int:
         if not data.endswith(b"\n"):
             failures.append(f"{name}: no trailing newline")
 
+    print(f"       worktree {ROOT}")
     print(f"       {len(names)} tracked files, {text_count} of them text")
 
     if failures:

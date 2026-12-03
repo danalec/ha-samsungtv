@@ -65,7 +65,10 @@ class SamsungTVEntity(CoordinatorEntity[SamsungTVDataUpdateCoordinator], Entity)
         return (
             self.coordinator.is_on
             or bool(self._turn_on_action)
-            or self._mac is not None
+            # This branch is not upstream: see AGENTS.md. A MAC that cannot
+            # build a magic packet used to keep the entity available while
+            # supported_features hid TURN_ON, so the two disagreed.
+            or is_valid_mac(self._mac)
             or self._bridge.power_off_in_progress
         )
 

@@ -88,10 +88,16 @@
       "message": "Não foi possível ligar {entity}: esta TV não tem endereço MAC válido para wake-on-LAN e não há automação de ligamento anexada."
     },
     "source_unsupported": {
-      "message": "A entidade {entity} não oferece suporte à fonte {source}."
+      "message": "A entidade {entity} não oferece suporte à fonte {source}. Fontes disponíveis: {available}."
     },
     "unhandled_trigger_type": {
       "message": "Tipo de gatilho não tratado: {trigger_type}."
+    }
+  },
+  "services": {
+    "refresh_lists": {
+      "description": "Pede de novo à TV a lista de aplicativos e de entradas físicas.",
+      "name": "Atualizar listas"
     }
   }
 }

@@ -50,7 +50,7 @@ for f in sources:
                 if not resolves(base / alias.name):
                     broken.append(
                         f"{f}:{node.lineno}: from {'.' * node.level} import "
-                        f"{alias.name}  -> {base / alias.name} nao existe"
+                        f"{alias.name}  -> {base / alias.name} does not exist"
                     )
             continue
 
@@ -62,16 +62,16 @@ for f in sources:
         if not resolves(target):
             broken.append(
                 f"{f}:{node.lineno}: from {'.' * node.level}{node.module} import ..."
-                f"  -> {target} nao existe"
+                f"  -> {target} does not exist"
             )
 
-print(f"{checked} imports relativos verificados em {len(sources)} modulos")
+print(f"{checked} relative imports checked in {len(sources)} modules")
 if checked == 0:
-    print("FAIL   nenhum import relativo encontrado: a verificacao nao verificou nada")
+    print("FAIL   no relative imports found: the check verified nothing")
     sys.exit(1)
 if broken:
-    print(f"\n{len(broken)} IMPORT(S) QUEBRADO(S):")
+    print(f"\n{len(broken)} BROKEN IMPORT(S):")
     for b in broken:
         print("  " + b)
     sys.exit(1)
-print("nenhum import relativo quebrado")
+print("no broken relative imports")

@@ -1,0 +1,9 @@
+# Schema for the entity service registered in media_player.py.
+#
+# Home Assistant reads this file for the schema and for the target the frontend
+# renders. The name and the description stay in strings.json and translations/,
+# where every other user-visible string in this component lives.
+refresh_lists:
+  target:
+    entity:
+      domain: media_player
