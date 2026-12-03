@@ -151,11 +151,8 @@ print()
 print("Token rejection handling (ms.error branch of _remote_event)")
 print()
 
-remote_event = load_function("_remote_event", class_name="SamsungTVWSBridge")
 namespace: dict[str, object] = {
-    "ED_INSTALLED_APP_EVENT": "ed.installedApp",
     "MS_ERROR_EVENT": "ms.error",
-    "parse_installed_app": lambda response: [],
     "parse_sources": load_function(
         "parse_sources", extra_globals={"ED_SOURCES_EVENT": load_constant("ED_SOURCES_EVENT")}
     ),

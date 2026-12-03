@@ -19,7 +19,6 @@ from __future__ import annotations
 
 import ast
 import asyncio
-import logging
 import pathlib
 import sys
 import types
@@ -205,12 +204,17 @@ print()
 
 SOURCES = {"TV": "KEY_TV", "HDMI": "KEY_HDMI"}
 
+# _update_sources delegates the "is this static entry already covered?" decision
+# to a module-level helper, so it has to be extracted alongside it or the call
+# resolves to nothing.
+covers_static_source = load_function(MEDIA_TREE, MEDIA_PLAYER, "_covers_static_source")
+
 update_sources = load_function(
     MEDIA_TREE,
     MEDIA_PLAYER,
     "_update_sources",
     class_name="SamsungTVDevice",
-    extra_globals={"SOURCES": SOURCES},
+    extra_globals={"SOURCES": SOURCES, "_covers_static_source": covers_static_source},
 )
 
 
@@ -248,6 +252,19 @@ check(
     FakeSourceEntity({"Terrestrial": "tv"}, None)._attr_source_list,
     ["TV", "HDMI", "Terrestrial"],
 )
+# A reported name that only shares a prefix with a static entry is a different
+# input. Dropping the static "TV" there would leave select_source("TV") with
+# nothing to fall back to.
+check(
+    "a prefix-only reported name keeps the static entry",
+    FakeSourceEntity({"TV Plus": "tvplus:0,0"}, None)._attr_source_list,
+    ["TV", "HDMI", "TV Plus"],
+)
+check(
+    "a numbered variant still replaces the generic entry",
+    FakeSourceEntity({"HDMI1": "hdmi:1,0"}, None)._attr_source_list,
+    ["TV", "HDMI1"],
+)
 check(
     "apps are appended last",
     FakeSourceEntity(
@@ -277,7 +294,21 @@ check(
 )
 
 # --------------------------------------------------------------------------
-# 3. Which route a selection takes
+# 3. The coverage rule itself
+# --------------------------------------------------------------------------
+print()
+print("generic-entry coverage rule")
+print()
+
+check("exact name covers the static entry", covers_static_source("TV", "TV"), True)
+check("spaced number covers it", covers_static_source("HDMI", "HDMI 1"), True)
+check("unspaced number covers it", covers_static_source("HDMI", "HDMI1"), True)
+check("prefix only does not cover it", covers_static_source("TV", "TV Plus"), False)
+check("unrelated name does not cover it", covers_static_source("HDMI", "Terrestrial"), False)
+check("shorter name does not cover it", covers_static_source("HDMI", "HD"), False)
+
+# --------------------------------------------------------------------------
+# 4. Which route a selection takes
 # --------------------------------------------------------------------------
 print()
 print("async_select_source routing")
@@ -368,6 +399,13 @@ check("unknown source -> source_unsupported", error, "source_unsupported")
 # the static entry, but must still resolve.
 entity, error = select_for("HDMI", {"HDMI": "hdmi:0,0"}, None)
 check("reported name shadows the static key", entity._bridge.selected, ["hdmi:0,0"])
+
+# The static entry survives a prefix-only report, so the key fallback still
+# resolves it instead of raising source_unsupported.
+entity, error = select_for("TV", {"TV Plus": "tvplus:0,0"}, None)
+check("prefix-only report -> static TV still selectable", entity.keys, ["KEY_TV"])
+check("prefix-only report -> no switch by id", entity._bridge.selected, [])
+check("prefix-only report -> no error", error, None)
 
 print()
 if failures:

@@ -23,7 +23,7 @@ jobs:
         run: pip install --disable-pip-version-check "ruff==0.16.10"
 
       - name: Lint
-        run: ruff check --no-cache custom_components/samsungtv_custom
+        run: ruff check --no-cache custom_components/samsungtv_custom scripts
 
       - name: Byte-compile
         run: python -m compileall -q custom_components/samsungtv_custom
