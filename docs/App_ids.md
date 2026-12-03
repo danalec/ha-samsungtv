@@ -5,11 +5,11 @@ source list, after the built-in `TV` and `HDMI` entries. Nothing needs to be con
 
 ## How the list is fetched
 
-The TV is not polled for this. The integration sends a single `get_installed_app` command during startup and the TV
-answers with an `ed.installedApp` event carrying a `name` and an `appId` per app. Two consequences worth knowing:
+The TV is not polled for this. The integration sends a `get_installed_app` command and the TV answers with an
+`ed.installedApp` event carrying a `name` and an `appId` per app. Three consequences worth knowing:
 
-- The list is fetched **once**, when the TV is on at integration start. Apps installed later are not picked up until
-  Home Assistant reloads the integration.
+- The list is fetched when the TV is on at integration start, **again whenever the TV comes back on**, and on demand
+  through the `media_player.refresh_lists` service — so an app installed later no longer needs a reload.
 - The **legacy protocol (port 55000) never returns an app list** — it has no API for it. On those models the source list
   stays at `TV` and `HDMI`, and that is expected, not a failure.
 - The TV is given 3 seconds to answer. Models that ignore the request leave the list empty; the source list then stays at
@@ -43,8 +43,9 @@ If the TV rejects an ID, try the other format for the same app — some apps acc
 
 ## Finding an app ID on your own TV
 
-There is no entity attribute that reports the running app, so the integration cannot tell you the ID of an app you
-launch by hand. Two practical options:
+The TV never reports which app is running, so the integration cannot tell you the ID of an app you launch by hand.
+`last_app` only records what Home Assistant itself launched. Two practical options:
 
-1. Read the source list in Home Assistant after a restart — apps the TV reported are listed there.
+1. Read the `app_ids` attribute of the entity — it maps every name the TV reported to its id — or the source list, which
+   lists the same apps by label.
 2. Test candidate IDs from a published list with the `media_content_type: app` call above and watch what the TV does.
