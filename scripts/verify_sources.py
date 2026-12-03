@@ -471,6 +471,217 @@ check("appId is not a string", parse_app_launch({"data": {"appId": 7}}), None)
 check("appId is empty", parse_app_launch({"data": {"appId": ""}}), None)
 check("response is not a dict", parse_app_launch(["nope"]), None)
 
+# --------------------------------------------------------------------------
+# 7. What the entity publishes
+# --------------------------------------------------------------------------
+print()
+print("extra_state_attributes")
+print()
+
+extra_attrs = load_function(
+    MEDIA_TREE,
+    MEDIA_PLAYER,
+    "extra_state_attributes",
+    class_name="SamsungTVDevice",
+    extra_globals={"override": lambda func: func},
+)
+
+
+class FakeAttrsEntity:
+    """Stand-in exposing only what the property reads."""
+
+    def __init__(self, sources, apps, last_source=None, last_app=None) -> None:
+        self._sources = sources
+        self._app_list = apps
+        self._last_source = last_source
+        self._last_app = last_app
+        self.attributes = extra_attrs.__get__(self)
+
+
+check(
+    "the reported ids and the last commands are published",
+    FakeAttrsEntity({"HDMI 1": "hdmi:1,0"}, {"Netflix": "11101200001"}, "HDMI 1", None).attributes,
+    {
+        "input_ids": {"HDMI 1": "hdmi:1,0"},
+        "app_ids": {"Netflix": "11101200001"},
+        "last_source": "HDMI 1",
+        "last_app": None,
+    },
+)
+check(
+    "no reports publish empty mappings",
+    FakeAttrsEntity(None, None).attributes,
+    {"input_ids": {}, "app_ids": {}, "last_source": None, "last_app": None},
+)
+
+# --------------------------------------------------------------------------
+# 8. The refresh service and the event callback
+# --------------------------------------------------------------------------
+print()
+print("async_refresh_lists")
+print()
+
+
+class NullLogger:
+    """Swallow the debug calls the extracted code makes."""
+
+    def debug(self, *args: object, **kwargs: object) -> None:
+        """Do nothing."""
+
+
+refresh_lists = load_function(
+    MEDIA_TREE,
+    MEDIA_PLAYER,
+    "async_refresh_lists",
+    class_name="SamsungTVDevice",
+    extra_globals={"LOGGER": NullLogger()},
+)
+
+
+class FakeEvent:
+    """Records how often it was cleared."""
+
+    def __init__(self) -> None:
+        self.cleared = 0
+
+    def clear(self) -> None:
+        self.cleared += 1
+
+
+class FakeRefreshEntity:
+    """Stand-in for what async_refresh_lists touches."""
+
+    def __init__(self) -> None:
+        self._app_list_event = FakeEvent()
+        self._sources_event = FakeEvent()
+        self._host = "192.0.2.10"
+        self.extra_updates = 0
+        self.refresh = types.MethodType(refresh_lists, self)
+
+    async def _async_extra_update(self) -> None:
+        self.extra_updates += 1
+
+
+entity = FakeRefreshEntity()
+asyncio.run(entity.refresh())
+check("refresh clears the app list event", entity._app_list_event.cleared, 1)
+check("refresh clears the source list event", entity._sources_event.cleared, 1)
+check("refresh asks for the lists again", entity.extra_updates, 1)
+
+print()
+print("_event_callback")
+print()
+
+event_callback = load_function(
+    MEDIA_TREE,
+    MEDIA_PLAYER,
+    "_event_callback",
+    class_name="SamsungTVDevice",
+    extra_globals={
+        "ED_APPS_LAUNCH_EVENT": "ed.apps.launch",
+        "parse_app_launch": parse_app_launch,
+        "LOGGER": NullLogger(),
+        "callback": lambda func: func,
+    },
+)
+
+
+class FakeEventEntity:
+    """Stand-in for what _event_callback touches."""
+
+    def __init__(self, entity_id: str | None = "media_player.samsung_tv") -> None:
+        self._last_app = None
+        self._host = "192.0.2.10"
+        self.entity_id = entity_id
+        self.writes = 0
+        self.on_event = types.MethodType(event_callback, self)
+
+    def async_write_ha_state(self) -> None:
+        self.writes += 1
+
+
+entity = FakeEventEntity()
+entity.on_event("ed.apps.launch", {"event": "ed.apps.launch", "data": {"appId": "11101200001"}})
+check("ed.apps.launch with an appId records the app", entity._last_app, "11101200001")
+check("ed.apps.launch writes the state", entity.writes, 1)
+
+entity = FakeEventEntity()
+entity.on_event("ed.apps.launch", {"event": "ed.apps.launch", "data": {}})
+check("ed.apps.launch without an appId records nothing", entity._last_app, None)
+check("ed.apps.launch without an appId writes nothing", entity.writes, 0)
+
+entity = FakeEventEntity()
+entity.on_event("ed.something.new", {"event": "ed.something.new"})
+check("an unknown event only gets logged", entity._last_app, None)
+check("an unknown event writes nothing", entity.writes, 0)
+
+entity = FakeEventEntity(entity_id=None)
+entity.on_event("ed.apps.launch", {"event": "ed.apps.launch", "data": {"appId": "1"}})
+check("before the entity is added nothing is written", entity.writes, 0)
+check("before the entity is added the app is still recorded", entity._last_app, "1")
+
+# --------------------------------------------------------------------------
+# 9. Which domain the service lands in
+# --------------------------------------------------------------------------
+print()
+print("entity service registration")
+print()
+
+# EntityPlatform registers an entity service under platform_name, and for a
+# config entry that is config_entry.domain - the integration domain, never the
+# platform domain. Read in core at 2026.11.0: entity_component.py:167 and :408,
+# entity_platform.py:1320. The registration is pinned here so the name cannot
+# drift back to the platform domain, which is not where the service lives.
+setup_entry = next(
+    n
+    for n in MEDIA_TREE.body
+    if isinstance(n, ast.AsyncFunctionDef) and n.name == "async_setup_entry"
+)
+registrations = [
+    node
+    for node in ast.walk(setup_entry)
+    if isinstance(node, ast.Call)
+    and isinstance(node.func, ast.Attribute)
+    and node.func.attr == "async_register_entity_service"
+]
+check("the service is registered once, on the platform", len(registrations), 1)
+target = (
+    registrations[0].func.value.id
+    if registrations and isinstance(registrations[0].func.value, ast.Name)
+    else None
+)
+check("the registration targets the platform object", target, "platform")
+
+refresh_doc = next(
+    n
+    for n in ast.walk(MEDIA_TREE)
+    if isinstance(n, ast.AsyncFunctionDef) and n.name == "async_refresh_lists"
+)
+docstring = ast.get_docstring(refresh_doc) or ""
+check(
+    "the docstring names the service in the integration domain",
+    "samsungtv_custom.refresh_lists" in docstring,
+    True,
+)
+
+# A doc that names the platform domain sends users to a service that does not
+# exist, so no shipped file may claim it.
+WRONG_DOMAIN = "media_player." + "refresh_lists"
+scanned = [
+    *COMPONENT.rglob("*"),
+    *ROOT.glob("*.md"),
+    *(ROOT / "docs").glob("*.md"),
+    *(ROOT / "scripts").glob("*.py"),
+]
+offenders = sorted(
+    str(path.relative_to(ROOT))
+    for path in scanned
+    if path.is_file()
+    and path.suffix in {".py", ".md", ".json", ".yaml"}
+    and WRONG_DOMAIN in path.read_text(encoding="utf-8", errors="ignore")
+)
+check("no shipped file claims the platform domain", offenders, [])
+
 print()
 if failures:
     print(f"{len(failures)} CHECK(S) FAILED:")

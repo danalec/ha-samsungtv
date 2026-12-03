@@ -62,7 +62,7 @@ Four modules diverge, and each divergence is pinned by a check:
   claim that Samsung TVs ignore wake-on-LAN does not hold for the Neo QLED family. `available` agrees with
   `supported_features` about a MAC that cannot build a magic packet.
 - **`media_player.py`** — key chaining, the `send_key` media type, the source list, the clamp that keeps a malformed
-  delay from aborting the rest of the chain, the `media_player.refresh_lists` service, the `input_ids` / `app_ids` /
+  delay from aborting the rest of the chain, the `samsungtv_custom.refresh_lists` service, the `input_ids` / `app_ids` /
   `last_source` / `last_app` attributes, and the tolerant `select_source`.
 - **`const.py`** — the domain name.
 
@@ -84,7 +84,8 @@ The official integration ships with Home Assistant. This fork exists for the fea
 - **Wake-on-LAN on `turn_on`**, which upstream does not attempt.
 - **Direct input switching**, when the TV reports its own inputs.
 - **Lists that refresh themselves** — the app and input lists are re-read when the TV comes back on, and
-  `media_player.refresh_lists` asks again on demand.
+  `samsungtv_custom.refresh_lists` asks again on demand. It is an entity service, so it lands in the integration's own
+  domain rather than in `media_player`.
 - **The TV's own ids as attributes** — `input_ids` and `app_ids` map each label to the identifier the TV reported, so an
   automation can switch by id.
 
@@ -106,7 +107,7 @@ Plus:
 - **Volume and mute over UPnP** (`RenderingControl`), which needs discovery — without it, those two features degrade.
 - **Device triggers** for turn on and turn off, so automations can act on TV state.
 - **App list** read from the TV, merged into the `media_player` source list, and re-read when the TV comes back on or when
-  `media_player.refresh_lists` is called — see [apps and app IDs](docs/App_ids.md).
+  `samsungtv_custom.refresh_lists` is called — see [apps and app IDs](docs/App_ids.md).
 - **Entity attributes** `input_ids`, `app_ids`, `last_source` and `last_app`, so an automation can act on the TV's own
   identifiers instead of guessing labels.
 - **Defensive parsing of everything the TV sends.** A TV is free to answer with a null, a string where a list belongs, or
@@ -319,7 +320,7 @@ firmware ignores the request — and when the TV does not answer, the list keeps
 switch by key code as they always did.
 
 The list is fetched when the TV is on at startup, again whenever the TV comes back on, and on demand through the
-`media_player.refresh_lists` service, so an input plugged in later no longer needs a reload.
+`samsungtv_custom.refresh_lists` service, so an input plugged in later no longer needs a reload.
 
 A name is matched exactly first, then trimmed and case-insensitively, and an unknown name is rejected with the list
 the entity does accept. The entity also publishes what the TV reported, so an automation can switch by id instead of
@@ -336,7 +337,7 @@ goes looking for them:
   your network.
 - **Channel and app logos**, `entity_picture`.
 - **Picture mode, sound mode and art mode** services.
-- **Custom services, other than one.** The integration adds `media_player.refresh_lists`; everything else is a standard
+- **Custom services, other than one.** The integration adds `samsungtv_custom.refresh_lists`; everything else is a standard
   `media_player` or `remote` service.
 - **YAML configuration and options** — the source list is built from the TV (`TV`, `HDMI`, plus the apps the TV reports),
   not configured by hand.
@@ -407,7 +408,7 @@ is on and not in a menu.
 | Log shows 8001 failing on a Neo QLED | That firmware refuses plain `ws://`. The integration retries on 8002 automatically |
 | TV shows `on` while the screen is black | **Instant On** is enabled, keeping the network alive in standby. Turn it off |
 | Volume slider does nothing | Volume level needs UPnP, which needs discovery. Check the log for `ssdp_rendering_control_location` |
-| App list is empty | The list is fetched at startup and when the TV comes back on, and the `legacy` protocol never returns one. Call `media_player.refresh_lists` to ask again. A reply the integration cannot parse counts as an empty list rather than an error. See [apps and app IDs](docs/App_ids.md) |
+| App list is empty | The list is fetched at startup and when the TV comes back on, and the `legacy` protocol never returns one. Call `samsungtv_custom.refresh_lists` to ask again. A reply the integration cannot parse counts as an empty list rather than an error. See [apps and app IDs](docs/App_ids.md) |
 | Keys go out but the TV never answers | The inbound half of the connection is dead — volume does not change and no source info arrives, while sending still works. Reload the integration; if it comes back, download diagnostics and open an issue with the log |
 | `turn_on` does nothing | The TV is on Ethernet and the stored MAC is its Wi-Fi address. Samsung uses a different MAC per interface |
 | No `HDMI 1`, `HDMI 2` in the source list | The TV did not answer `ed.sourcesChanged`. The list falls back to `TV`/`HDMI`, which switch by key code |

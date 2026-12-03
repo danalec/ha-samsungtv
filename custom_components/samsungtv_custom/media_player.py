@@ -439,7 +439,7 @@ class SamsungTVDevice(SamsungTVEntity, MediaPlayerEntity):
         """Ask the TV for its installed apps and physical inputs again.
 
         This method is not upstream: see AGENTS.md. It backs the
-        `media_player.refresh_lists` entity service, so a list that changed
+        `samsungtv_custom.refresh_lists` entity service, so a list that changed
         while the TV was on does not need an integration reload.
         """
         LOGGER.debug("Refreshing the app and source lists of %s", self._host)

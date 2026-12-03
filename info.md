@@ -17,7 +17,7 @@ defensively; a reply that cannot be read degrades to an empty list instead of ki
 repeat). Setup happens entirely in the UI, over DHCP, SSDP or zeroconf discovery.
 
 **Lists that refresh themselves.** The app and input lists are re-read when the TV comes back on, and
-`media_player.refresh_lists` asks again on demand. The entity publishes the TV's own identifiers as `input_ids` and
+`samsungtv_custom.refresh_lists` asks again on demand. The entity publishes the TV's own identifiers as `input_ids` and
 `app_ids`, plus `last_source` and `last_app` for what Home Assistant last asked for.
 
 **Requires Home Assistant 2026.11.0+ and Python 3.14.2+.** TV models from 2016 onwards.

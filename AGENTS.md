@@ -69,7 +69,7 @@ Four modules diverge. All but `const.py` say so in the source with "This branch 
 - `media_player.py` — key chaining plus the source list and `select_source` routing for direct switching,
   `keychain_delay` clamping a numeric segment before `int()` sees it, `_covers_static_source` deciding when a
   reported input replaces a static one, and `_resolve_source_name` accepting a trimmed case-insensitive name. Beyond
-  the parser: the `media_player.refresh_lists` entity service, both lists refreshed when the TV comes back on,
+  the parser: the `samsungtv_custom.refresh_lists` entity service, both lists refreshed when the TV comes back on,
   `extra_state_attributes` publishing `input_ids` / `app_ids` / `last_source` / `last_app`, and an `_event_callback`
   that logs every event the bridge does not handle. The local functions and branches carry a marker in the source; the
   one-line additions inside upstream methods carry an explanatory comment instead.
@@ -91,7 +91,7 @@ porting against the bridge/coordinator model above, not restoring the old files.
 - State flows one way: coordinator polls the bridge, entities read `coordinator.data` and are notified through `_handle_coordinator_update`. Do not add a second polling path.
 - `PARALLEL_UPDATES = 0` in `media_player.py`: entities must not run their own concurrent updates.
 - Key sending goes through `_async_send_keys(keys: list[str])`, which enforces the power-off-in-progress guard. Chained keys build on top of it via `_async_send_key_chain`.
-- The `media_player.refresh_lists` entity service is registered in `media_player.async_setup_entry`. Core shares an entity service across every platform with the same `(domain, platform_name)` and ignores a second registration, so a second TV neither replaces the first nor loses its entity — read in `entity_platform.py` at `2026.11.0`, not exercised with two running entries.
+- The `samsungtv_custom.refresh_lists` entity service is registered in `media_player.async_setup_entry`, on the platform from `entity_platform.async_get_current_platform()`. The domain is `EntityPlatform.platform_name`, and for a config entry that is `config_entry.domain` — the **integration** domain, never `media_player` (`entity_component.py:167` and `:408`, `entity_platform.py:1320`, read at `2026.11.0`). Core shares an entity service across every platform with the same `(domain, platform_name)` and ignores a second registration, so a second TV neither replaces the first nor loses its entity — not exercised with two running entries.
 - `_remote_event` forwards every event it does not handle to the entity, wrapped so a failing callback cannot end the receive loop. Keep it that way: this runs inside the library's recv task, where an exception is not recoverable while `is_alive()` keeps answering True.
 - Discovery populates the SSDP locations consumed by UPnP volume/mute; without discovery those features degrade.
 
