@@ -9,13 +9,13 @@ Home Assistant custom integration (`samsungtv_custom`) that controls Samsung TVs
 No build system and no lockfile. This is a plain Python component copied into a Home Assistant config directory; dependencies are declared in the manifest and installed by HA.
 
 - Byte-compile check: `python -m compileall -q custom_components/samsungtv_custom`
-- Lint: `ruff check custom_components/samsungtv_custom` (config in `ruff.toml`, which requires ruff >= 0.16.10 — the same floor as upstream; `uvx ruff@0.16.10 check ...` runs it without installing)
-- Verification scripts: `python scripts/verify_keychain.py`, `python scripts/verify_imports.py`, `python scripts/verify_strings.py`, `python scripts/verify_repo.py`, `python scripts/verify_protocol.py`, `python scripts/verify_power.py`, `python scripts/verify_sources.py`
-- CI: `.github/workflows/hassfest.yaml` validates the manifest, `strings.json` and `triggers.yaml`; `.github/workflows/verify.yaml` runs the lint, byte-compile and all seven verification scripts
+- Lint: `ruff check custom_components/samsungtv_custom scripts` (config in `ruff.toml`, which requires ruff >= 0.16.10 — the same floor as upstream; `uvx ruff@0.16.10 check ...` runs it without installing)
+- Verification scripts: `python scripts/verify_apps.py`, `python scripts/verify_keychain.py`, `python scripts/verify_imports.py`, `python scripts/verify_strings.py`, `python scripts/verify_repo.py`, `python scripts/verify_protocol.py`, `python scripts/verify_power.py`, `python scripts/verify_sources.py`
+- CI: `.github/workflows/hassfest.yaml` validates the manifest, `strings.json` and `triggers.yaml`; `.github/workflows/verify.yaml` runs the lint, byte-compile and all eight verification scripts
 - Validate before pushing: `docker run --rm -v "${PWD}:/github/workspace" ghcr.io/home-assistant/hassfest`. Hassfest has real rules that the local gate does not cover — manifest key order, `>=` on requirements Home Assistant already pins, `triggers.yaml`, and the compatibility of each pin against the HA release. It caught seven errors in one run that a green local gate missed.
 - Dev install: copy (or symlink) `custom_components/samsungtv_custom/` into `<config>/custom_components/samsungtv_custom/`
 
-**Python 3.14.2+ and Home Assistant 2026.10+ are required.** This is not a preference: the bridge inherited from core uses PEP 649 (lazy annotations) and PEP 758 (`except A, B:` without parentheses), both of which only parse on 3.14+. `ruff.toml` targets `py314` for the same reason.
+**Python 3.14.2+ and Home Assistant 2026.11+ are required.** This is not a preference: the bridge inherited from core uses PEP 649 (lazy annotations) and PEP 758 (`except A, B:` without parentheses), both of which only parse on 3.14+. `ruff.toml` targets `py314` for the same reason.
 
 The two floors are enforced differently, and it matters when you change one:
 
@@ -45,18 +45,23 @@ Ten modules are byte-for-byte identical to `home-assistant/core`: `__init__.py`,
 it that way: re-diff against upstream before touching any of them, and never reformat an untouched upstream file to
 satisfy a local preference.
 
-Four modules diverge, each marked in the source with "This branch is not upstream" or "not upstream":
+Four modules diverge. All but `const.py` say so in the source with "This branch is not upstream" or "not upstream":
 
-- `bridge.py` — three additions, all protocol level. The `ms.error` branch of `_remote_event` treats a `No Authorized`
+- `bridge.py` — five additions, all protocol level. The `ms.error` branch of `_remote_event` treats a `No Authorized`
   reply as an authentication failure, because a TV that refuses the token answers the command and keeps the socket open
   instead of closing it, and `samsungtvws` only converts that into `UnauthorizedError` while opening the channel.
   `parse_sources` and the two `ed.*` helpers add direct input switching. Upstream drops all of it; without the first one
-  the entry looks healthy while dropping every key. Pinned by `scripts/verify_protocol.py` and
-  `scripts/verify_sources.py`.
+  the entry looks healthy while dropping every key. Two more guard TV-supplied payloads that upstream indexes without
+  checking: `parse_installed_apps` replaces `samsungtvws`' own `parse_installed_app` (a bare `event["data"]["data"]`),
+  because an exception there kills the receive loop permanently while `is_alive()` keeps reporting True; and
+  `SamsungTVWSBridge.async_is_on` no longer descends into a freshly fetched `info["device"]`. Pinned by
+  `scripts/verify_protocol.py`, `scripts/verify_sources.py` and `scripts/verify_apps.py`.
 - `entity.py` — `async_turn_on` sends a wake-on-LAN packet before running the turn-on automation, because "Samsung TVs
   ignore wake-on-LAN" does not hold for the Neo QLED family. Upstream raises unless an automation is attached. Pinned by
   `scripts/verify_power.py`.
-- `media_player.py` — key chaining plus the source list and `select_source` routing for direct switching.
+- `media_player.py` — key chaining plus the source list and `select_source` routing for direct switching,
+  `keychain_delay` clamping a numeric segment before `int()` sees it, and `_covers_static_source` deciding when a
+  reported input replaces a static one. Both of those functions say in their docstring that they are not upstream.
 - `const.py` — the domain name.
 
 All four are upstreamable. If any lands in `home-assistant/core`, delete the local block and keep the script.
@@ -88,9 +93,10 @@ porting against the bridge/coordinator model above, not restoring the old files.
 
 There is no pytest-homeassistant suite, which is precisely why `quality_scale.yaml` declares **silver and not gold**: `test-before-setup`, `test-before-configure`, `test-coverage` and `config-flow-test-coverage` are all marked `todo` there. Do not raise the level without the tests to back it.
 
-Home Assistant is not a dev dependency, so seven standalone scripts verify the pure logic **without installing HA** — they read the real shipped files rather than a copy of them:
+Home Assistant is not a dev dependency, so eight standalone scripts verify the pure logic **without installing HA** — they read the real shipped files rather than a copy of them:
 
-- `python scripts/verify_keychain.py` — chained key parsing, delay clamping (extracts `_async_send_key_chain` with `ast`)
+- `python scripts/verify_apps.py` — installed-app list parsing: the happy path, the name ordering, and every shape that used to raise out of the receive loop
+- `python scripts/verify_keychain.py` — chained key parsing, delay clamping, and segments `int()` refuses (extracts `_async_send_key_chain` with `ast`)
 - `python scripts/verify_imports.py` — every relative import resolves and the subpackage it needs exists
 - `python scripts/verify_strings.py` — `strings.json` and `translations/*.json` agree leaf for leaf, every value is a non-empty string, and no value carries a `[%key:...%]` placeholder that would not resolve outside core
 - `python scripts/verify_repo.py` — no `.pyc` tracked, every tracked text file ends with a newline (binary files skipped)
@@ -98,7 +104,7 @@ Home Assistant is not a dev dependency, so seven standalone scripts verify the p
 - `python scripts/verify_power.py` — wake-on-LAN, MAC validation, and the `turn_on` decision matrix
 - `python scripts/verify_sources.py` — direct source switching: both reply shapes, the list merge, and the key fallback
 
-Run all seven plus `ruff` and `compileall` before opening a PR. Every one of them has been proven to fail against a copy
+Run all eight plus `ruff` and `compileall` before opening a PR. Every one of them has been proven to fail against a copy
 of the code with the feature removed — a green that was never seen red proves nothing. Beyond that, validation is manual:
 
 - Install into a HA instance, add the integration from the UI, then check the log for the entry being set up and for `media_player`/`remote` entities appearing

@@ -104,7 +104,7 @@ Plus:
 
 | | |
 | --- | --- |
-| Home Assistant | **2026.10.0** or newer |
+| Home Assistant | **2026.11.0** or newer |
 | Python | **3.14.2** or newer |
 | TV | 2016 or newer (Tizen family) |
 
@@ -332,7 +332,7 @@ installed by Home Assistant.
 
 ```bash
 python -m compileall -q custom_components/samsungtv_custom   # byte-compile
-ruff check custom_components/samsungtv_custom               # lint (ruff.toml)
+ruff check custom_components/samsungtv_custom scripts        # lint (ruff.toml)
 python scripts/verify_apps.py                              # app list parsing and the shapes that used to raise
 python scripts/verify_keychain.py                           # key chain parsing, delay clamping
 python scripts/verify_imports.py                            # no orphaned or broken relative imports
