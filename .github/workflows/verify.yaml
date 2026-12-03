@@ -28,6 +28,9 @@ jobs:
       - name: Byte-compile
         run: python -m compileall -q custom_components/samsungtv_custom
 
+      - name: Verify upstream fidelity
+        run: python scripts/verify_upstream.py
+
       # Home Assistant is not a dependency here: these scripts extract the real
       # functions from the source with ast and exercise them directly.
       - name: Verify app list parsing
