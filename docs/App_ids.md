@@ -9,7 +9,7 @@ The TV is not polled for this. The integration sends a `get_installed_app` comma
 `ed.installedApp` event carrying a `name` and an `appId` per app. Three consequences worth knowing:
 
 - The list is fetched when the TV is on at integration start, **again whenever the TV comes back on**, and on demand
-  through the `media_player.refresh_lists` service — so an app installed later no longer needs a reload.
+  through the `samsungtv_custom.refresh_lists` service — so an app installed later no longer needs a reload.
 - The **legacy protocol (port 55000) never returns an app list** — it has no API for it. On those models the source list
   stays at `TV` and `HDMI`, and that is expected, not a failure.
 - The TV is given 3 seconds to answer. Models that ignore the request leave the list empty; the source list then stays at
